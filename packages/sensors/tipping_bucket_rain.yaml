@@ -1,0 +1,271 @@
+
+# Time (SNTP)
+time:
+  - platform: sntp
+    id: sntp_time
+    servers: [0.pool.ntp.org, 1.pool.ntp.org]
+
+# ===== Calibration knobs (no reflash needed) =====
+number:
+  - platform: template
+    id: tip_volume_ml
+    name: "${prefix_rain} Tip Volume (mL)"
+    entity_category: config
+    min_value: 0.5
+    max_value: 5.0
+    step: 0.01
+    restore_value: true
+    optimistic: true
+    initial_value: 2.0
+
+  - platform: template
+    id: funnel_diameter_mm
+    name: "${prefix_rain} Funnel Diameter (mm)"
+    entity_category: config
+    min_value: 80
+    max_value: 300
+    step: 1
+    restore_value: true
+    optimistic: true
+    initial_value: 180
+
+  - platform: template
+    id: raining_lookback_minutes
+    name: "Is‑Raining lookback (min)"
+    entity_category: config
+    min_value: 1
+    max_value: 10
+    step: 1
+    restore_value: true
+    optimistic: true
+    initial_value: 3
+
+  # Wi‑Fi burst duration for minute updates
+  - platform: template
+    id: wifi_burst_seconds
+    name: "Wi‑Fi Burst Duration (s)"
+    entity_category: config
+    min_value: 5
+    max_value: 30
+    step: 1
+    restore_value: true
+    optimistic: true
+    initial_value: 10
+
+# ===== Boot grace (stay connected for first N seconds) =====
+globals:
+  - id: boot_grace_until_epoch
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+# ===== Persisted totals =====
+  - id: tips_total
+    type: uint32_t
+    restore_value: yes
+    initial_value: '0'
+
+# ===== Rain sensors & metrics =====
+sensor:
+  - platform: template
+    id: rain_mm_per_tip
+    name: "${prefix_rain} mm per tip"
+    unit_of_measurement: "mm/tip"
+    icon: "mdi:weather-rainy"
+    device_class: precipitation
+    state_class: measurement
+    update_interval: never
+    lambda: |-
+      const float tip_ml = id(tip_volume_ml).state;
+      const float d_mm = id(funnel_diameter_mm).state;
+      const float radius_cm = (d_mm / 10.0f) / 2.0f;
+      const float area_cm2 = 3.14159265f * radius_cm * radius_cm;
+      const float mm_per_tip = tip_ml / (0.1f * area_cm2);
+      return mm_per_tip;
+
+  - platform: template
+    id: rain_mm_per_hour
+    name: "${prefix_rain} mm/h"
+    unit_of_measurement: "mm/h"
+    device_class: precipitation_intensity
+    state_class: measurement
+    update_interval: never
+    lambda: |-
+      auto now = id(sntp_time).utcnow();
+      if (!now.is_valid()) return NAN;
+      const int idx = now.hour * 60 + now.minute;
+      const uint32_t tips = rain_stats::sum_window(id(minute_bins), idx, 60);
+      return tips * id(rain_mm_per_tip).state;
+
+  - platform: template
+    id: rain_mm_12h
+    name: "${prefix_rain} mm/12h"
+    unit_of_measurement: "mm"
+    device_class: precipitation
+    state_class: measurement
+    update_interval: never
+    lambda: |-
+      auto now = id(sntp_time).utcnow();
+      if (!now.is_valid()) return NAN;
+      const int idx = now.hour * 60 + now.minute;
+      const uint32_t tips = rain_stats::sum_window(id(minute_bins), idx, 720);
+      return tips * id(rain_mm_per_tip).state;
+
+  - platform: template
+    id: rain_mm_24h
+    name: "${prefix_rain} mm/24h"
+    unit_of_measurement: "mm"
+    device_class: precipitation
+    state_class: measurement
+    update_interval: never
+    lambda: |-
+      auto now = id(sntp_time).utcnow();
+      if (!now.is_valid()) return NAN;
+      const int idx = now.hour * 60 + now.minute;
+      const uint32_t tips = rain_stats::sum_window(id(minute_bins), idx, 1440);
+      return tips * id(rain_mm_per_tip).state;
+
+  - platform: template
+    id: rain_mm_today
+    name: "${prefix_rain} mm/today"
+    unit_of_measurement: "mm"
+    device_class: precipitation
+    state_class: total
+    update_interval: never
+    lambda: |-
+      auto now = id(sntp_time).utcnow();
+      if (!now.is_valid()) return NAN;
+      const int idx = now.hour * 60 + now.minute;
+      const uint32_t tips = rain_stats::sum_since_midnight(id(minute_bins), idx);
+      return tips * id(rain_mm_per_tip).state;
+
+binary_sensor:
+  # Reed pulse input
+  - platform: gpio
+    id: rain_tip_pulse
+    name: "${prefix_rain} Tip Pulse"
+    device_class: moisture
+    pin:
+      number: ${reed_pulse_pin}
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on: 15ms
+      - delayed_off: 15ms
+    on_press:
+      - script.execute: register_tip
+
+  # Is Raining (few-minute lookback)
+  - platform: template
+    id: is_raining
+    name: "${prefix_rain} Is it Raining"
+    device_class: moisture
+    lambda: |-
+      auto now = id(sntp_time).utcnow();
+      if (!now.is_valid()) return false;
+      const int idx = now.hour * 60 + now.minute;
+      const int span = (int) id(raining_lookback_minutes).state;
+      const uint32_t tips = rain_stats::sum_window(id(minute_bins), idx, span);
+      return tips > 0;
+
+  # Weather Rock Wet: any tip in last 60 minutes
+  - platform: template
+    id: weather_rock_wet
+    name: "${prefix_rain} Weather Rock Wet"
+    device_class: moisture
+    lambda: |-
+      auto now = id(sntp_time).utcnow();
+      if (!now.is_valid()) return false;
+      const int idx = now.hour * 60 + now.minute;
+      const uint32_t tips = rain_stats::sum_window(id(minute_bins), idx, 60);
+      return tips > 0;
+
+# ===== Minute scheduling =====
+interval:
+  - interval: 60s
+    then:
+      # Persist checkpoint on quarter-hour (from rain_persistence package)
+      - script.execute: maybe_persist_bins_quarter_hour
+
+      # NEW: ensure bins are cleared once the day flips (UTC)
+      - script.execute: maybe_clear_bins_on_midnight
+
+      # Local recompute (works even while Wi‑Fi is off)
+      - component.update: rain_mm_per_tip
+      - component.update: rain_mm_per_hour
+      - component.update: rain_mm_12h
+      - component.update: rain_mm_24h
+      - component.update: rain_mm_today
+
+      # Short Wi‑Fi burst to push updates (and stabilized battery)
+      - script.execute: wifi_burst_push_minute
+
+# ===== Scripts =====
+script:
+  # Count a tip, update bins, bump total, and force array persistence via self-assignment
+  - id: register_tip
+    mode: queued
+    then:
+      - lambda: |-
+          auto now = id(sntp_time).utcnow();
+          if (!now.is_valid()) return;
+          const int idx = now.hour * 60 + now.minute;
+          rain_stats::increment_bin(id(minute_bins), idx);
+          id(tips_total)++;
+
+          // Force NVS write on next checkpoint by assigning array to itself
+          auto tmp = id(minute_bins); id(minute_bins) = tmp;
+
+      # ---- Wi‑Fi burst: enable → connect → stabilized battery → publish ----
+  - id: wifi_burst_push_minute
+    mode: queued
+    then:
+      - logger.log: "BURST: Starting minute update."
+      - logger.log: "BURST: Enabling Wi‑Fi..."
+      - wifi.enable:
+      - logger.log: "BURST: Waiting for Wi‑Fi connect (up to 7s)..."
+      - wait_until:
+          condition: wifi.connected
+          timeout: 7s
+      - logger.log: "BURST: Waiting for API connect (up to 3s)..."
+      - wait_until:
+          condition: api.connected
+          timeout: 3s
+      - logger.log: "BURST: Wi‑Fi+API connected."
+      - logger.log: "BURST: Sampling battery (stabilized)..."
+      - script.execute: sample_battery_stabilized
+      - logger.log: "BURST: Publishing rain metrics..."
+      - component.update: rain_mm_per_tip
+      - component.update: rain_mm_per_hour
+      - component.update: rain_mm_12h
+      - component.update: rain_mm_24h
+      - component.update: rain_mm_today
+      # Decide whether we are still in boot grace
+      - lambda: |-
+          auto now = id(sntp_time).utcnow();
+          uint32_t now_epoch = now.is_valid() ? now.timestamp : (uint32_t)(millis()/1000);
+          const bool in_grace = now_epoch < id(boot_grace_until_epoch);
+          if (in_grace) {
+            ESP_LOGI("burst", "BURST: In boot grace window — keeping Wi‑Fi ON.");
+          } else {
+            const uint32_t ms = (uint32_t)(id(wifi_burst_seconds).state * 1000.0f);
+            ESP_LOGI("burst", "BURST: Holding connection for %u ms.", (unsigned) ms);
+            delay(ms);
+            ESP_LOGI("burst", "BURST: Disabling Wi‑Fi (out of grace).");
+            wifi::global_wifi_component->disable();
+          }
+      - lambda: |-
+          ESP_LOGI("burst", "BURST: Minute update complete.");
+
+# ===== Boot-time grace setup =====
+esphome:
+  on_boot:
+    priority: -5
+    then:
+      - lambda: |-
+          auto now = id(sntp_time).utcnow();
+          // If SNTP time isn't valid yet, approximate using millis()
+          uint32_t now_epoch = now.is_valid() ? now.timestamp : (uint32_t)(millis()/1000);
+          id(boot_grace_until_epoch) = now_epoch + 300; // 5 minutes = 300 seconds
+      - logger.log: "BOOT GRACE: Wi‑Fi will stay ON for the first 5 minutes."
+      - wifi.enable:

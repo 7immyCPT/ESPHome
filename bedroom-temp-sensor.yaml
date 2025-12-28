@@ -1,0 +1,64 @@
+esphome:
+  name: "bedroom-temp-sensor"
+  friendly_name: Bedroom Temp Sensor
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+    version: recommended
+
+
+# ✅ Top-level substitutions (authoritative)
+substitutions:
+  area_name: "Bedroom"
+  id_suffix: "bedroom"
+  dht_pin: "GPIO18"        # CHANGE to your actual pin
+  update_interval: "20s"
+
+  # Units
+  use_imperial: false      # <-- bare boolean (no quotes)
+  dew_point_unit: "°C"
+  absolute_humidity_unit: "g/m³"
+
+  # Calibration
+  temp_offset: "0.0"
+  hum_offset: "0.0"
+
+  # Initial thresholds (now adjustable via sliders)
+  cold_threshold: "18"
+  hot_threshold: "28"
+  humid_threshold: "70"
+  dry_threshold: "30"
+
+packages:
+  env: !include /config/esphome/packages/sensors/dht22_env.yaml
+
+# Time (SNTP)
+time:
+  - platform: sntp
+    id: sntp_time
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: !secret bedroom_encryption_key
+ota:
+  - platform: esphome
+    password: !secret bedroom_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  manual_ip:
+    static_ip: !secret bedroom_wifi_ip # Pick an unused IP
+    gateway: !secret bedroom_gateway         # Your router IP
+    subnet: !secret bedroom_subnet
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "Tempsensor Fallback Hotspot"
+    password: !secret bedroom_ap_password

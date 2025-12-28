@@ -1,0 +1,69 @@
+esphome:
+  name: loungetempsensor
+  friendly_name: Lounge Temp Sensor
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+    version: recommended
+
+# Top-level substitutions passed into the package
+substitutions:
+  area_name: "Lounge"
+  id_suffix: "lounge"
+
+  # 🔧 Pick the actual GPIO your DHT22 data line is wired to (examples: GPIO23 / GPIO17 / GPIO18 / GPIO4)
+  dht_pin: "GPIO4"
+  update_interval: "20s"
+
+  # Units (ESPHome sends °C; HA will display per its unit settings)
+  use_imperial: false
+  dew_point_unit: "°C"
+  absolute_humidity_unit: "g/m³"
+
+  # Calibration (optional)
+  temp_offset: "0.0"
+  hum_offset: "0.0"
+
+  # Initial comfort thresholds (adjust in HA via sliders)
+  cold_threshold: "18"
+  hot_threshold: "28"
+  humid_threshold: "70"
+  dry_threshold: "30"
+
+packages:
+  env: !include /config/esphome/packages/sensors/dht22_env.yaml
+
+# Time (SNTP)
+time:
+  - platform: sntp
+    id: sntp_time
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key:  !secret lounge_encryption_key
+
+ota:
+  - platform: esphome
+    password:  !secret lounge_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  manual_ip:
+    static_ip: !secret lounge_wifi_ip   # Pick an unused IP
+    gateway: !secret lounge_gateway   # Your router IP
+    subnet: !secret lounge_subnet
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "Tempsensor Fallback Hotpot"
+    password: !secret lounge_ap_password
+
+captive_portal: 
+

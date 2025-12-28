@@ -1,0 +1,343 @@
+
+# ===== Battery calibration knobs =====
+number:
+  - platform: template
+    id: divider_r_top_k
+    name: "${prefix_battery} Divider Rtop (kΩ)"
+    entity_category: config
+    min_value: 1
+    max_value: 1000
+    step: 1
+    restore_value: true
+    optimistic: true
+    initial_value: 10
+    icon: mdi:resistor
+  - platform: template
+    id: divider_r_bottom_k
+    name: "${prefix_battery} Divider Rbottom (kΩ)"
+    entity_category: config
+    min_value: 1
+    max_value: 1000
+    step: 1
+    restore_value: true
+    optimistic: true
+    initial_value: 10
+    icon: mdi:resistor
+  - platform: template
+    id: battery_v_empty
+    name: "${prefix_battery} V Empty"
+    entity_category: config
+    min_value: 2.5
+    max_value: 3.7
+    step: 0.01
+    optimistic: true
+    restore_value: true
+    initial_value: 3.20
+    icon: mdi:battery-outline
+  - platform: template
+    id: battery_v_full
+    name: "${prefix_battery} V Full"
+    entity_category: config
+    min_value: 3.9
+    max_value: 4.3
+    step: 0.01
+    optimistic: true
+    restore_value: true
+    initial_value: 4.20
+    icon: mdi:battery
+  - platform: template
+    id: low_batt_threshold
+    name: "${prefix_battery} Low Battery Threshold"
+    entity_category: config
+    min_value: 3.0
+    max_value: 4.5
+    step: 0.01
+    optimistic: true
+    restore_value: true
+    initial_value: 3.40
+    icon: mdi:battery-alert
+  - platform: template
+    id: battery_v_clamp_max
+    name: "${prefix_battery} Clamp Max"
+    entity_category: config
+    min_value: 3.5
+    max_value: 5.0
+    step: 0.01
+    optimistic: true
+    restore_value: true
+    initial_value: 4.40
+    icon: mdi:gauge
+
+  # Stabilized sampling controls
+  - platform: template
+    id: batt_sample_count
+    name: "${prefix_battery} Samples per Burst"
+    entity_category: config
+    min_value: 3
+    max_value: 20
+    step: 1
+    restore_value: true
+    optimistic: true
+    initial_value: 8
+    icon: mdi:battery-clock
+  - platform: template
+    id: batt_sample_delay_ms
+    name: "${prefix_battery} Sample Delay (ms)"
+    entity_category: config
+    min_value: 50
+    max_value: 500
+    step: 10
+    restore_value: true
+    optimistic: true
+    initial_value: 100
+    icon: mdi:clock-outline
+
+# ===== Battery (on-demand sampling; ESP32-C3 ADC) =====
+sensor:
+  - platform: adc
+    id: battery_adc
+    pin: ${battery_adc_pin}  # ESP32-C3 default: GPIO0
+    attenuation: 12db
+    update_interval: never
+    filters:
+      - median:
+          window_size: 7
+          send_every: 1
+          send_first_at: 1
+      - sliding_window_moving_average:
+          window_size: 5
+          send_every: 1
+
+  - platform: template
+    id: battery_voltage
+    name: "${prefix_battery} Voltage"
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    update_interval: never
+    accuracy_decimals: 3
+    lambda: |-
+      const float rtop_k = id(divider_r_top_k).state;
+      const float rbot_k = id(divider_r_bottom_k).state;
+      if (rbot_k <= 0.0f) return NAN;
+      const float gain = (rtop_k + rbot_k) / rbot_k; // Vbat = Vpin * (Rtop+Rbottom)/Rbottom
+      const float vmax = id(battery_v_clamp_max).state;
+      float v = id(battery_adc).state * gain;
+      if (v > vmax) v = vmax;
+      if (v < 0.0f) v = 0.0f;
+      return v;
+
+  - platform: template
+    id: battery_percentage
+    name: "${prefix_battery} Percentage"
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    update_interval: never
+    accuracy_decimals: 0
+    lambda: |-
+      const float v = id(battery_voltage).state;
+      if (isnan(v)) return NAN;
+      const float v_min = id(battery_v_empty).state;
+      const float v_max = id(battery_v_full).state;
+      if (v_max <= v_min) return NAN;
+      float pct = (v - v_min) * 100.0f / (v_max - v_min);
+      if (pct < 0.0f) pct = 0.0f;
+      if (pct > 100.0f) pct = 100.0f;
+      return pct;
+
+  # Charge/discharge rate (mV/min), computed post-sample
+  - platform: template
+    id: battery_charge_rate
+    name: "${prefix_battery} Charge Rate"
+    unit_of_measurement: "mV/min"
+    device_class: power
+    state_class: measurement
+    update_interval: never
+    accuracy_decimals: 0
+    lambda: |-
+      // Value is published from the sampling script; return NAN here until then.
+      return NAN;
+
+binary_sensor:
+  - platform: template
+    id: battery_low
+    name: "${prefix_battery} Low"
+    device_class: battery
+    lambda: |-
+      const float v = id(battery_voltage).state;
+      const float th = id(low_batt_threshold).state;
+      if (isnan(v) || th <= 0.01f) return false;
+      return v < th;
+
+  # Inferred charging state
+  - platform: template
+    id: battery_charging
+    name: "${prefix_battery} Charging"
+    device_class: battery_charging
+    lambda: |-
+      // Published from the sampling script after rate calculation.
+      // Default to false until we have data.
+      return id(__battery_flow_flag);
+
+text_sensor:
+  - platform: template
+    id: battery_status_text
+    name: "${prefix_battery} Status"
+    update_interval: never
+    lambda: |-
+      const float v = id(battery_voltage).state;
+      const float th = id(low_batt_threshold).state;
+      const float pct = id(battery_percentage).state;
+      if (isnan(v)) return {"Measuring..."};
+      char buf[96];
+      snprintf(buf, sizeof(buf), "%.2f V · %.0f%% · %s",
+               v, isnan(pct) ? -1.0f : pct, (v < th ? "LOW" : "OK"));
+      return std::string(buf);
+
+  # Human-readable direction
+  - platform: template
+    id: battery_flow_text
+    name: "${prefix_battery} Flow"
+    update_interval: never
+    icon: mdi:current-dc
+    lambda: |-
+      // Populated by the sampling script; default before first sample.
+      return id(__battery_flow_label);
+
+# ===== Internals for flow detection (now persistent) =====
+globals:
+  - id: __last_batt_v
+    type: float
+    restore_value: true
+    initial_value: 'NAN'
+  - id: __last_batt_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: __battery_flow_flag
+    type: bool
+    restore_value: true
+    initial_value: 'false'
+  - id: __battery_flow_label
+    type: std::string
+    restore_value: true
+    initial_value: '"Measuring..."'
+  - id: __last_rate_mVmin
+    type: float
+    restore_value: true
+    initial_value: 'NAN'
+
+# ===== Restore last-known battery flow state on boot =====
+esphome:
+  on_boot:
+    priority: 600  # after components init, before first sampling
+    then:
+      - lambda: |-
+          // Re-publish remembered flow state and charge rate so HA shows them immediately.
+          id(battery_charging).publish_state(id(__battery_flow_flag));
+          id(battery_flow_text).publish_state(id(__battery_flow_label));
+          if (!isnan(id(__last_rate_mVmin))) {
+            id(battery_charge_rate).publish_state(id(__last_rate_mVmin));
+          } else {
+            id(battery_charge_rate).publish_state(NAN);
+          }
+
+# ===== Scripts =====
+script:
+  - id: sample_battery_stabilized
+    mode: queued
+    then:
+      - lambda: |-
+          const int count = (int) id(batt_sample_count).state;
+          const int dms = (int) id(batt_sample_delay_ms).state;
+          for (int i = 0; i < count; ++i) {
+            id(battery_adc).update();
+            delay(dms);
+          }
+      - component.update: battery_voltage
+      - component.update: battery_percentage
+
+      # Push text explicitly after the voltage/percentage updates:
+      - lambda: |-
+          const float v = id(battery_voltage).state;
+          const float th = id(low_batt_threshold).state;
+          const float pct = id(battery_percentage).state;
+          if (isnan(v)) {
+            id(battery_status_text).publish_state("Measuring...");
+          } else {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "%.2f V · %.0f%% · %s",
+                     v, isnan(pct) ? -1.0f : pct, (v < th ? "LOW" : "OK"));
+            id(battery_status_text).publish_state(std::string(buf));
+          }
+
+      # Compute flow & rate using last published value/time
+      - lambda: |-
+          const float v_now = id(battery_voltage).state;
+          const uint32_t t_now = millis();
+
+          // If we have a previous sample, compute rate; else initialize.
+          if (!isnan(id(__last_batt_v))) {
+            const float dv = (v_now - id(__last_batt_v));                 // volts
+            const float dt_min = (t_now - id(__last_batt_ms)) / 60000.0f; // minutes
+            float rate_mV_min = NAN;
+            if (dt_min > 0.001f) {
+              rate_mV_min = dv * 1000.0f / dt_min;
+            }
+
+            // Publish numeric rate if available:
+            if (!isnan(rate_mV_min)) {
+              id(battery_charge_rate).publish_state(rate_mV_min);
+            } else {
+              id(battery_charge_rate).publish_state(NAN);
+            }
+
+            // Decide flow state (thresholds: ±2 mV/min to avoid noise)
+            const float up_th = 2.0f;   // mV/min for "charging"
+            const float dn_th = -2.0f;  // mV/min for "discharging"
+            bool charging = false;
+            std::string label = "Stable";
+            if (!isnan(rate_mV_min)) {
+              if (rate_mV_min >= up_th) { charging = true; label = "Charging"; }
+              else if (rate_mV_min <= dn_th) { charging = false; label = "Discharging"; }
+              else { charging = false; label = "Stable"; }
+            } else {
+              label = "Measuring...";
+            }
+
+            // Publish to entities:
+            id(battery_charging).publish_state(charging);
+            id(battery_flow_text).publish_state(label);
+
+            // Persist for deep sleep restore:
+            id(__battery_flow_flag)  = charging;
+            id(__battery_flow_label) = label;
+            id(__last_rate_mVmin)    = rate_mV_min;  // may be NAN; restored as NAN when needed
+          }
+
+          // Remember current sample for next time:
+          id(__last_batt_v)  = v_now;
+          id(__last_batt_ms) = t_now;
+
+  - id: sample_battery_now
+    mode: queued
+    then:
+      - script.execute: sample_battery_stabilized
+
+switch:
+  - platform: template
+    id: battery_sample_switch
+    name: "${prefix_battery} Sample Now"
+    optimistic: true
+    icon: mdi:battery-clock
+    turn_on_action:
+      - script.execute: sample_battery_stabilized
+      - delay: 400ms
+      - switch.turn_off: battery_sample_switch
+
+api:
+  services:
+    - service: sample_battery_stabilized
+      then:
+        - script.execute: sample_battery_stabilized

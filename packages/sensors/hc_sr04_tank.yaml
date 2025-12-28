@@ -1,0 +1,303 @@
+
+# HC-SR04 reusable water tank package (reads temp from DS package)
+# File: packages/sensors/hc_sr04_tank.yaml
+
+substitutions:
+  tank_name: "Water Tank"
+  tank_id: tank
+  trig_pin: GPIO0
+  echo_pin: GPIO2
+
+  empty_dist_mm: "2100"
+  full_dist_mm: "265"
+  tank_diameter_mm: "1800"
+  tank_capacity_l: "5000"
+
+  update_interval: "30s"
+  rain_entity_id: "binary_sensor.rain"
+  test_interval_s: "0"
+  fast_mode_entity_id: "input_boolean.tank_watering_fast"
+
+  # Use the PHYSICAL DS sensor so we can force a fresh conversion:
+  # - tank_temp_temp1_idx_c  (index binding)
+  # - tank_temp_temp1_addr_c (ROM binding, later)
+  air_temp_sensor_id: "tank_temp_temp1_idx_c"
+
+number:
+  - platform: template
+    id: ${tank_id}_empty_mm
+    name: "${tank_name} Empty Distance (mm)"
+    min_value: 200.0
+    max_value: 5000.0
+    step: 1.0
+    optimistic: true
+    restore_value: true
+    initial_value: ${empty_dist_mm}
+    icon: "mdi:arrow-collapse-down"
+
+  - platform: template
+    id: ${tank_id}_full_mm
+    name: "${tank_name} Full Distance (mm)"
+    min_value: 0.0
+    max_value: 1500.0
+    step: 1.0
+    optimistic: true
+    restore_value: true
+    initial_value: ${full_dist_mm}
+    icon: "mdi:arrow-collapse-up"
+
+  - platform: template
+    id: ${tank_id}_diameter_mm
+    name: "${tank_name} Diameter (mm)"
+    min_value: 200.0
+    max_value: 5000.0
+    step: 1.0
+    optimistic: true
+    restore_value: true
+    initial_value: ${tank_diameter_mm}
+    icon: "mdi:axis-x-arrow"
+
+  - platform: template
+    id: ${tank_id}_capacity_l
+    name: "${tank_name} Capacity (L)"
+    min_value: 100.0
+    max_value: 30000.0
+    step: 10.0
+    optimistic: true
+    restore_value: true
+    initial_value: ${tank_capacity_l}
+    icon: "mdi:water"
+
+sensor:
+  - platform: ultrasonic
+    trigger_pin: ${trig_pin}
+    echo_pin: ${echo_pin}
+    id: ${tank_id}_distance_raw_m
+    name: "${tank_name} Distance (raw)"
+    update_interval: never
+    timeout: 4m
+    pulse_time: 10us
+
+  - platform: template
+    id: ${tank_id}_distance_calibrated_m
+    name: "${tank_name} Distance (calibrated)"
+    unit_of_measurement: "m"
+    accuracy_decimals: 3
+    state_class: measurement
+    update_interval: never
+
+  - platform: template
+    id: ${tank_id}_speed_of_sound_mps
+    name: "${tank_name} Speed of Sound"
+    unit_of_measurement: "m/s"
+    accuracy_decimals: 2
+    state_class: measurement
+    update_interval: never
+
+  - platform: template
+    id: ${tank_id}_air_temp_used_c
+    name: "${tank_name} Air Temp Used"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 2
+    state_class: measurement
+    update_interval: never
+
+  - platform: template
+    id: ${tank_id}_height_mm
+    name: "${tank_name} Water Height"
+    unit_of_measurement: "mm"
+    accuracy_decimals: 0
+    icon: "mdi:arrow-expand-vertical"
+    update_interval: ${update_interval}
+    state_class: measurement
+    lambda: |-
+      float d = id(${tank_id}_distance_calibrated_m).state;
+      if (std::isnan(d)) return NAN;
+      const float empty_mm = id(${tank_id}_empty_mm).state;
+      const float full_mm  = id(${tank_id}_full_mm).state;
+      const float d_mm     = d * 1000.0f;
+      const float max_h    = empty_mm - full_mm;
+      if (max_h <= 0) return NAN;
+      float h_mm = empty_mm - d_mm;
+      if (h_mm < 0) h_mm = 0;
+      if (h_mm > max_h) h_mm = max_h;
+      return h_mm;
+
+  - platform: template
+    id: ${tank_id}_level_pct
+    name: "${tank_name} Level"
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    icon: "mdi:water-percent"
+    update_interval: ${update_interval}
+    state_class: measurement
+    lambda: |-
+      float d = id(${tank_id}_distance_calibrated_m).state;
+      if (std::isnan(d)) return NAN;
+      const float empty_mm = id(${tank_id}_empty_mm).state;
+      const float full_mm  = id(${tank_id}_full_mm).state;
+      const float d_mm     = d * 1000.0f;
+      const float max_h    = empty_mm - full_mm;
+      if (max_h <= 0) return NAN;
+      float pct = (empty_mm - d_mm) / max_h * 100.0f;
+      if (pct < 0) pct = 0;
+      if (pct > 100.0f) pct = 100.0f;
+      return pct;
+
+  - platform: template
+    id: ${tank_id}_volume_l
+    name: "${tank_name} Volume"
+    unit_of_measurement: "L"
+    accuracy_decimals: 0
+    icon: "mdi:water"
+    update_interval: ${update_interval}
+    state_class: measurement
+    lambda: |-
+      float h_mm = id(${tank_id}_height_mm).state;
+      if (std::isnan(h_mm)) return NAN;
+      float h_m = h_mm / 1000.0f;
+      float r_m = (id(${tank_id}_diameter_mm).state / 1000.0f) / 2.0f;
+      float vol_m3 = 3.1415926535f * r_m * r_m * h_m;
+      return vol_m3 * 1000.0f;  // liters
+
+  - platform: template
+    id: ${tank_id}_volume_capacity_l
+    internal: true
+    name: "${tank_name} Volume (capacity-based)"
+    unit_of_measurement: "L"
+    accuracy_decimals: 0
+    update_interval: ${update_interval}
+    lambda: |-
+      float pct = id(${tank_id}_level_pct).state / 100.0f;
+      if (std::isnan(pct)) return NAN;
+      return pct * id(${tank_id}_capacity_l).state;
+
+binary_sensor:
+  - platform: homeassistant
+    id: ${tank_id}_rain_now
+    entity_id: ${rain_entity_id}
+    on_state:
+      then:
+        - if:
+            condition:
+              binary_sensor.is_off: ${tank_id}_rain_now
+            then:
+              - script.execute: ${tank_id}_rain_grace_start
+            else:
+              - lambda: |-
+                  id(${tank_id}_rain_grace_active) = false;
+
+  - platform: homeassistant
+    id: ${tank_id}_fast_mode
+    entity_id: ${fast_mode_entity_id}
+
+globals:
+  - id: ${tank_id}_rain_grace_active
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+  - id: ${tank_id}_test_interval_s
+    type: int
+    restore_value: false
+    initial_value: ${test_interval_s}
+
+  - id: ${tank_id}_test_tick
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+  - id: ${tank_id}_dist_sum
+    type: float
+    restore_value: false
+    initial_value: '0'
+  - id: ${tank_id}_dist_count
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+  - id: ${tank_id}_computed_c
+    type: float
+    restore_value: false
+    initial_value: '343.0'
+
+interval:
+  - interval: 60s
+    then:
+      - if:
+          condition:
+            or:
+              - binary_sensor.is_on: ${tank_id}_rain_now
+              - lambda: 'return id(${tank_id}_rain_grace_active);'
+              - binary_sensor.is_on: ${tank_id}_fast_mode
+          then:
+            - script.execute: ${tank_id}_sample_once
+
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(${tank_id}_test_interval_s) > 0;'
+          then:
+            - lambda: 'id(${tank_id}_test_tick)++;'
+            - if:
+                condition:
+                  lambda: 'return id(${tank_id}_test_tick) >= id(${tank_id}_test_interval_s);'
+                then:
+                  - lambda: 'id(${tank_id}_test_tick) = 0;'
+                  - script.execute: ${tank_id}_sample_once
+
+script:
+  # Post‑rain grace: keep fast cadence for 90 min
+  - id: ${tank_id}_rain_grace_start
+    mode: restart
+    then:
+      - lambda: |-
+          id(${tank_id}_rain_grace_active) = true;
+      - delay: 90min
+      - lambda: |-
+          id(${tank_id}_rain_grace_active) = false;
+
+  # Temperature‑compensated sampling
+  - id: ${tank_id}_sample_once
+    mode: restart
+    then:
+      # 1) Force a fresh DS reading from the PHYSICAL Dallas sensor
+      - component.update: ${air_temp_sensor_id}
+
+      # 2) Read temperature and compute speed of sound
+      - lambda: |-
+          float t = id(${air_temp_sensor_id}).state;
+          bool ok = !std::isnan(t) && std::isfinite(t) && (t > -60.0f) && (t < 80.0f);
+          if (!ok) t = 20.0f;  // safe fallback
+          id(${tank_id}_air_temp_used_c).publish_state(t);
+          // Speed of sound (dry air): c = 331.3 + 0.606 * T  [m/s]
+          id(${tank_id}_computed_c) = 331.3f + 0.606f * t;
+          id(${tank_id}_speed_of_sound_mps).publish_state(id(${tank_id}_computed_c));
+
+      # 3) Reset distance accumulators
+      - lambda: |-
+          id(${tank_id}_dist_sum) = 0.0f;
+          id(${tank_id}_dist_count) = 0;
+
+      # 4) Take 5 ultrasonic samples, apply temperature correction, accumulate
+      - repeat:
+          count: 5
+          then:
+            - component.update: ${tank_id}_distance_raw_m
+            - delay: 160ms  # HC‑SR04 safe retrigger interval
+            - lambda: |-
+                float d = id(${tank_id}_distance_raw_m).state;
+                if (!std::isnan(d)) {
+                  const float c_ref = 343.0f;  // ESPHome default (~20°C)
+                  float d_corr = d * (id(${tank_id}_computed_c) / c_ref);
+                  id(${tank_id}_dist_sum) += d_corr;
+                  id(${tank_id}_dist_count)++;
+                }
+
+      # 5) Publish the calibrated mean distance
+      - lambda: |-
+          float d_mean = (id(${tank_id}_dist_count) > 0)
+                         ? (id(${tank_id}_dist_sum) / id(${tank_id}_dist_count))
+                         : id(${tank_id}_distance_calibrated_m).state;  // fallback: last state
+          id(${tank_id}_distance_calibrated_m).publish_state(d_mean);

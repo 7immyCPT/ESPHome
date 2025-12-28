@@ -1,0 +1,118 @@
+
+# Minimal DS18B20 temperature reader (reusable, no logic, supports up to 2 probes)
+# File: packages/sensors/ds18b20_temp.yaml
+
+substitutions:
+  # Identity
+  temp_name: "Tank Temps"
+  temp_id: tank_temp
+  one_wire_pin: GPIO4   # overridden from main file when included
+
+  # ---------- Probe 1 ----------
+  temp1_name: "Air Probe"
+  # Start with index; later switch to address (copy ROM from logs)
+  temp1_addr_update_interval: "never"   # disabled until ROM known
+  temp1_addr_internal: "true"
+  temp1_address: 0x0000000000000000     # placeholder; set when known (NO quotes)
+
+  temp1_idx_update_interval: "60s"      # enabled initially
+  temp1_idx_internal: "false"
+  temp1_index: "0"
+
+  # ---------- Probe 2 (optional) ----------
+  temp2_name: "Water Probe"
+  temp2_addr_update_interval: "never"
+  temp2_addr_internal: "true"
+  temp2_address: 0x0000000000000000
+
+  temp2_idx_update_interval: "never"    # disabled by default
+  temp2_idx_internal: "true"
+  temp2_index: "1"
+
+# --- OneWire bus ---
+one_wire:
+  - platform: gpio
+    pin: ${one_wire_pin}
+    id: ${temp_id}_one_wire
+
+# --- Boot tip (ESPHome logs ROMs automatically) ---
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - logger.log: "DS18B20(${temp_id}): Dallas/OneWire will log discovered ROM addresses; bind by address for stability."
+
+# --- Physical sources: Probe 1 (address & index) ---
+sensor:
+  # Probe 1 by ADDRESS (disabled until you set ROM & enable via substitutions)
+  - platform: dallas_temp
+    one_wire_id: ${temp_id}_one_wire
+    name: "${temp1_name} (addr)"
+    id: ${temp_id}_temp1_addr_c
+    resolution: 12
+    address: ${temp1_address}
+    update_interval: ${temp1_addr_update_interval}
+    internal: ${temp1_addr_internal}
+
+  # Probe 1 by INDEX (enabled by default)
+  - platform: dallas_temp
+    one_wire_id: ${temp_id}_one_wire
+    name: "${temp1_name} (idx)"
+    id: ${temp_id}_temp1_idx_c
+    resolution: 12
+    index: ${temp1_index}
+    update_interval: ${temp1_idx_update_interval}
+    internal: ${temp1_idx_internal}
+
+  # Public merged sensor for Probe 1
+  - platform: template
+    id: ${temp_id}_temp1_c
+    name: "${temp1_name}"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 2
+    state_class: measurement
+    update_interval: 5s
+    lambda: |-
+      float a = id(${temp_id}_temp1_addr_c).state;
+      float b = id(${temp_id}_temp1_idx_c).state;
+      bool a_ok = !std::isnan(a) && std::isfinite(a) && (a > -60.0f) && (a < 80.0f);
+      bool b_ok = !std::isnan(b) && std::isfinite(b) && (b > -60.0f) && (b < 80.0f);
+      if (a_ok) return a;
+      if (b_ok) return b;
+      return NAN;
+
+  # --- Physical sources: Probe 2 (address & index) ---
+  - platform: dallas_temp
+    one_wire_id: ${temp_id}_one_wire
+    name: "${temp2_name} (addr)"
+    id: ${temp_id}_temp2_addr_c
+    resolution: 12
+    address: ${temp2_address}
+    update_interval: ${temp2_addr_update_interval}
+    internal: ${temp2_addr_internal}
+
+  - platform: dallas_temp
+    one_wire_id: ${temp_id}_one_wire
+    name: "${temp2_name} (idx)"
+    id: ${temp_id}_temp2_idx_c
+    resolution: 12
+    index: ${temp2_index}
+    update_interval: ${temp2_idx_update_interval}
+    internal: ${temp2_idx_internal}
+
+  # Public merged sensor for Probe 2
+  - platform: template
+    id: ${temp_id}_temp2_c
+    name: "${temp2_name}"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 2
+    state_class: measurement
+    update_interval: 5s
+    lambda: |-
+      float a = id(${temp_id}_temp2_addr_c).state;
+      float b = id(${temp_id}_temp2_idx_c).state;
+      bool a_ok = !std::isnan(a) && std::isfinite(a) && (a > -60.0f) && (a < 80.0f);
+      bool b_ok = !std::isnan(b) && std::isfinite(b) && (b > -60.0f) && (b < 80.0f);
+      if (a_ok) return a;
+      if (b_ok) return b;
+      return NAN;

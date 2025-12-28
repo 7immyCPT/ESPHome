@@ -1,0 +1,83 @@
+
+# ===== Minute-bucket persistence =====
+globals:
+  # 1440 bins: one per minute; each holds tip count for that minute (uint16_t)
+  - id: minute_bins
+    type: std::array<uint16_t, 1440>
+    restore_value: yes
+
+  - id: last_saved_minute_idx
+    type: int
+    restore_value: yes
+    initial_value: '0'
+
+  # NEW: track which UTC day we last cleared the bins (1..366)
+  - id: last_cleared_day
+    type: int
+    restore_value: yes
+    initial_value: '-1'
+
+script:
+  # Force persistence of the array by assigning it back to itself
+  - id: persist_bins
+    mode: queued
+    then:
+      - lambda: |-
+          auto now = id(sntp_time).utcnow();
+          if (!now.is_valid()) return;
+          const int idx = now.hour * 60 + now.minute;
+          auto tmp = id(minute_bins);
+          id(minute_bins) = tmp;
+          id(last_saved_minute_idx) = idx;
+
+  # Quarter-hour checkpoint: persist bins if not already saved at this minute
+  - id: maybe_persist_bins_quarter_hour
+    mode: queued
+    then:
+      - lambda: |-
+          auto now = id(sntp_time).utcnow();
+          if (!now.is_valid()) return;
+          const int idx = now.hour * 60 + now.minute;
+          if (now.minute % 15 == 0 && id(last_saved_minute_idx) != idx) {
+            auto tmp = id(minute_bins);
+            id(minute_bins) = tmp;
+            id(last_saved_minute_idx) = idx;
+          }
+
+  # NEW: clear minute_bins when the UTC day changes (safe to call repeatedly)
+  - id: maybe_clear_bins_on_midnight
+    mode: queued
+    then:
+      - lambda: |-
+          auto now = id(sntp_time).utcnow();
+          if (!now.is_valid()) return;
+          const int day = now.day_of_year;  // 1..366
+          if (id(last_cleared_day) != day) {
+            // Zero the whole array to guarantee fresh "today"
+            for (size_t i = 0; i < id(minute_bins).size(); ++i) {
+              id(minute_bins)[i] = 0;
+            }
+            id(last_cleared_day) = day;
+
+            // Force NVS write so bins are known-empty
+            auto tmp = id(minute_bins);
+            id(minute_bins) = tmp;
+
+            ESP_LOGI("rain", "MIDNIGHT: Cleared minute_bins and set last_cleared_day=%d", day);
+          }
+
+# Boot-time grace: if the reed is closed right after boot, count one tip into the current minute
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - delay: 200ms
+      - if:
+          condition:
+            binary_sensor.is_on: rain_tip_pulse
+          then:
+            - lambda: |-
+                auto now = id(sntp_time).utcnow();
+                if (!now.is_valid()) return;
+                const int idx = now.hour * 60 + now.minute;
+                rain_stats::increment_bin(id(minute_bins), idx);
